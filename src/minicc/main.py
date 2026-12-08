@@ -10,6 +10,8 @@ from anthropic import Anthropic
 from anthropic.types import MessageParam, ToolParam, ToolUseBlock
 from dotenv import load_dotenv
 
+from .agent_memory import AgentMemory
+
 try:
     import readline
 
@@ -29,10 +31,20 @@ client = Anthropic(
     base_url=os.getenv("ANTHROPIC_BASE_URL"),
     api_key=os.environ["ANTHROPIC_API_KEY"],
 )
-
 MODEL = os.environ["MODEL_ID"]
+
 WORKDIR = Path.cwd()
 SKILLS_DIR = WORKDIR / "skills"
+MEMORY_DIR = WORKDIR / ".memory"
+MEMORY_DIR.mkdir(exist_ok=True)
+MEMORY_INDEX = MEMORY_DIR / "MEMORY.md"
+
+memory = AgentMemory(
+    memory_dir=MEMORY_DIR,
+    memory_index=MEMORY_INDEX,
+    client=client,
+    model=MODEL,
+)
 
 
 # Skill catalog scan (used by build_system below)
@@ -90,14 +102,17 @@ def list_skills() -> str:
 
 
 def build_system() -> str:
-    """Build SYSTEM prompt with skill catalog injected at startup."""
+    """Build SYSTEM prompt."""
     skills_catalog = list_skills()
     return (
         f"You are a coding agent at {WORKDIR}. Use tools to solve tasks. Act, don't explain. "
         "Before starting any multi-step task, use manage_todo tool to plan your steps. "
-        "Update status as you go."
+        "Update status as you go.\n\n"
         f"Skills available:\n{skills_catalog}\n"
-        "Use load_skill to get full skill details when needed."
+        "Use load_skill to get full skill details when needed.\n\n"
+        "Relevant memories, when any, appear in the user message inside <relevant_memories> tags. "
+        "Follow the user preferences they state. "
+        "Memories are saved automatically after each turn; do not write to the memory directory yourself.\n\n"
     )
 
 
@@ -107,14 +122,13 @@ def build_sub_system() -> str:
     return (
         f"You are a coding agent at {WORKDIR}. "
         "Complete the given subtask, then return a concise final conclusion. "
-        "Do not delegate further."
+        "Do not delegate further.\n\n"
         f"Skills available:\n{skills_catalog}\n"
         "Use load_skill to get full skill details when needed."
     )
 
 
 SYSTEM = build_system()
-
 SUB_SYSTEM = build_sub_system()
 
 # -- Tool definition --
@@ -476,7 +490,9 @@ def extract_text(content) -> str:
     if not isinstance(content, list):
         return str(content)
     return "\n".join(
-        getattr(b, "text", "") for b in content if getattr(b, "type", None) == "text"
+        getattr(block, "text", "")
+        for block in content
+        if getattr(block, "type", None) == "text"
     )
 
 
@@ -935,6 +951,16 @@ def execute_tool(tool_block: ToolUseBlock, handlers: dict) -> dict:
 def agent_loop(messages: list):
 
     reactive_retries = 0
+    user_query = None
+    if messages and isinstance(messages[-1].get("content"), str):
+        user_query = messages[-1]["content"]  # keep the original for extraction
+        memories_content = memory.load_memories(messages)
+        if memories_content:
+            messages[-1] = {
+                **messages[-1],
+                "content": f"{memories_content}\n\n{user_query}",
+            }
+
     while True:
         # Pre compacting pipeline: order matches CC source: budget → snip → micro
         messages[:] = tool_result_budget(
@@ -990,6 +1016,11 @@ def agent_loop(messages: list):
             if loop_continue:
                 messages.append({"role": "user", "content": loop_continue})
                 continue
+            if user_query:
+                memory.extract_memories(
+                    [{"role": "user", "content": user_query}, messages[-1]]
+                )
+                memory.consolidate_memories()
             return
 
         # If there are tool calls, execute them, collect results

@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run miniCC",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "minicc.main",
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src",
+        "PYDEVD_USE_SYS_MONITORING": "0"
+      },
+      "console": "integratedTerminal"
+    }
+  ]
+}
